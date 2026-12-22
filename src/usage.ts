@@ -39,6 +39,10 @@ export function minusCounts(a: Counts, b: Counts): Counts {
   return { input: a.input - b.input, output: a.output - b.output, cached: a.cached - b.cached, cacheWrite: a.cacheWrite - b.cacheWrite };
 }
 
+export function sameTotals(a: Counts, b: Counts): boolean {
+  return a.input === b.input && a.output === b.output && a.cached === b.cached;
+}
+
 export function addCounts(target: TokenUsage, counts: Counts): void {
   target.input_tokens += counts.input - counts.cached - counts.cacheWrite;
   target.output_tokens += counts.output;

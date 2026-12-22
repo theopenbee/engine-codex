@@ -58,6 +58,8 @@ The mapping is written as soon as Codex announces the thread, so a run that is s
 
 Token usage is read from Codex's own session files, `~/.codex/sessions/` (or `$CODEX_HOME/sessions/` when `CODEX_HOME` is set in openbee's environment), found through the mapping, and summed per model.
 
+The usage of a single run, shown in openbee's process view once the run ends, is the difference between the thread totals at the start and at the end of that run in the same session file. A resumed run therefore counts only its own tokens. A run that fails or is stopped before Codex reports its totals shows no usage.
+
 ## How it runs Codex
 
 New conversation, with the prompt on standard input:

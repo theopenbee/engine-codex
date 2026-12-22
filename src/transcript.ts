@@ -1,7 +1,8 @@
 import { TranscriptBuilder, readJsonLines } from "@theopenbee/engine-sdk";
-import type { TokenUsage, ToolKind, TranscriptResult } from "@theopenbee/engine-sdk";
+import type { ToolKind, TranscriptStep } from "@theopenbee/engine-sdk";
 
-import { addCounts, nonNegative, readCounts } from "./usage.js";
+import { readCounts } from "./usage.js";
+import type { Counts } from "./usage.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -102,7 +103,13 @@ function toolResult(item: JsonObject): ToolResult {
   return { output: "", isError: failed };
 }
 
-export function buildTranscript(logPath: string): TranscriptResult {
+export interface LogScan {
+  steps: TranscriptStep[];
+  threadId?: string;
+  completed?: Counts;
+}
+
+export function scanLog(logPath: string): LogScan {
   const events = readJsonLines(logPath);
   const completed = new Map<string, JsonObject>();
   for (const event of events) {
@@ -112,19 +119,17 @@ export function buildTranscript(logPath: string): TranscriptResult {
   }
 
   const builder = new TranscriptBuilder();
-  const usage: TokenUsage = { model: "", input_tokens: 0, output_tokens: 0, cache_creation_tokens: 0, cache_read_tokens: 0 };
-  let turns = 0;
+  let threadId: string | undefined;
+  let lastTurn: Counts | undefined;
   const open = new Set<string>();
   let lastError = "";
 
   for (const event of events) {
     const item = isObject(event.item) ? event.item : undefined;
-    if (event.type === "turn.completed") {
-      const counts = readCounts(event.usage);
-      if (counts) {
-        addCounts(usage, counts);
-        turns++;
-      }
+    if (event.type === "thread.started" && typeof event.thread_id === "string" && event.thread_id !== "") {
+      threadId = event.thread_id;
+    } else if (event.type === "turn.completed") {
+      lastTurn = readCounts(event.usage) ?? lastTurn;
     } else if (event.type === "error") {
       lastError = errorText(event.message);
       if (lastError !== "") builder.error(lastError);
@@ -155,5 +160,5 @@ export function buildTranscript(logPath: string): TranscriptResult {
     }
   }
 
-  return { steps: builder.steps(), usage: turns > 0 ? [nonNegative(usage)] : [] };
+  return { steps: builder.steps(), threadId, completed: lastTurn };
 }

@@ -682,16 +682,30 @@ for (const runtime of runtimes) {
 
   t("transcript turns the log into steps without needing codex", async () => {
     const logPath = join(freshDir("logs"), "exec.log");
+    const codexHome = freshDir("codex-home");
+    mkdirSync(join(codexHome, "sessions"), { recursive: true });
+    writeFileSync(
+      join(codexHome, "sessions", "rollout-2026-12-17T00-00-00-thread-tr.jsonl"),
+      [
+        { type: "event_msg", payload: { type: "task_started" } },
+        { type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 5000, cached_input_tokens: 4000, output_tokens: 300 } } } },
+        { type: "event_msg", payload: { type: "task_started" } },
+        { type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 202170, cached_input_tokens: 189088, output_tokens: 2139 } } } },
+      ]
+        .map((event) => JSON.stringify(event))
+        .join("\n"),
+    );
     writeFileSync(
       logPath,
       [
         "a warning on stderr",
+        JSON.stringify({ type: "thread.started", thread_id: "thread-tr" }),
         JSON.stringify({ type: "item.completed", item: { id: "item_0", type: "agent_message", text: "hi" } }),
         JSON.stringify({ type: "item.completed", item: { id: "item_1", type: "command_execution", command: "/bin/zsh -lc 'ls'", aggregated_output: "a\n", exit_code: 0, status: "completed" } }),
-        JSON.stringify({ type: "turn.completed", usage: { input_tokens: 197170, cached_input_tokens: 185088, output_tokens: 1839, reasoning_output_tokens: 1064 } }),
+        JSON.stringify({ type: "turn.completed", usage: { input_tokens: 202170, cached_input_tokens: 189088, output_tokens: 2139, reasoning_output_tokens: 1064 } }),
       ].join("\n"),
     );
-    const res = response(await runPlugin(runtime, baseRequest("transcript", { log_path: logPath }, { config: {} }), { PATH: freshDir("empty-path") }));
+    const res = response(await runPlugin(runtime, baseRequest("transcript", { log_path: logPath }, { config: {} }), { PATH: freshDir("empty-path"), CODEX_HOME: codexHome }));
     assert.deepEqual(res, {
       result: {
         steps: [

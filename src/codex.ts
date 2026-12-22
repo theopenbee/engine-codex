@@ -4,10 +4,10 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 import { cliVersion, execCli, findCli, log, spawnCli } from "@theopenbee/engine-sdk";
-import type { Engine, EngineRequest, ModelInfo, RunParams, RunResult, TokenUsage } from "@theopenbee/engine-sdk";
+import type { Engine, EngineRequest, ModelInfo, RunParams, RunResult, TokenUsage, TranscriptResult } from "@theopenbee/engine-sdk";
 
-import { buildTranscript } from "./transcript.js";
-import { addCounts, emptyCounts, minusCounts, nonNegative, plusCounts, readCounts } from "./usage.js";
+import { scanLog } from "./transcript.js";
+import { addCounts, emptyCounts, minusCounts, nonNegative, plusCounts, readCounts, sameTotals } from "./usage.js";
 import type { Counts } from "./usage.js";
 
 const MODELS_TIMEOUT_MS = 20_000;
@@ -321,6 +321,56 @@ export async function collectUsage(store: SessionStore, codexBase: string, sessi
   return Object.fromEntries(found);
 }
 
+async function taskTotals(path: string, completed: Counts): Promise<{ before: Counts; after: Counts } | undefined> {
+  let lastTotal = emptyCounts();
+  let before = emptyCounts();
+  const stream = createReadStream(path, { encoding: "utf8" });
+  const lines = createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const raw of lines) {
+      let event: unknown;
+      try {
+        event = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      if (!isObject(event) || event.type !== "event_msg" || !isObject(event.payload)) continue;
+      const payload = event.payload;
+      if (payload.type === "task_started") {
+        before = lastTotal;
+      } else if (payload.type === "token_count" && isObject(payload.info)) {
+        const total = readCounts(payload.info.total_token_usage);
+        if (!total) continue;
+        lastTotal = total;
+        if (sameTotals(total, completed)) return { before, after: total };
+      }
+    }
+  } finally {
+    lines.close();
+    stream.destroy();
+  }
+  return undefined;
+}
+
+export async function readRunTranscript(logPath: string, codexBase: string): Promise<TranscriptResult> {
+  const scan = scanLog(logPath);
+  if (!scan.completed) return { steps: scan.steps, usage: [] };
+  if (!scan.threadId) return { steps: scan.steps };
+  const path = findCodexSessionFile(codexBase, scan.threadId);
+  if (!path) return { steps: scan.steps };
+  let totals;
+  try {
+    totals = await taskTotals(path, scan.completed);
+  } catch (err) {
+    log.warn(`reading codex session file for ${scan.threadId} failed: ${errorMessage(err)}`);
+    return { steps: scan.steps };
+  }
+  if (!totals) return { steps: scan.steps };
+  const usage: TokenUsage = { model: "", input_tokens: 0, output_tokens: 0, cache_creation_tokens: 0, cache_read_tokens: 0 };
+  addCounts(usage, minusCounts(totals.after, totals.before));
+  return { steps: scan.steps, usage: [nonNegative(usage)] };
+}
+
 function lastNonEmptyLine(text: string): string {
   const lines = text.split("\n");
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -446,6 +496,6 @@ export const engine: Engine = {
   },
 
   async transcript(req) {
-    return buildTranscript(req.params.log_path);
+    return readRunTranscript(req.params.log_path, codexBaseDir());
   },
 };

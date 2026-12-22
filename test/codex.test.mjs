@@ -18,6 +18,7 @@ import {
   modelArgs,
   openSessionStore,
   parseModels,
+  readRunTranscript,
   threadIdFromLine,
 } from "../dist/codex.js";
 
@@ -649,4 +650,69 @@ test("findCodexSessionFile does not follow symlinked directories", () => {
   writeFile(outside, "rollout-thread-4.jsonl", "{}\n");
   symlinkSync(outside, join(codexBase, "sessions", "link"), "dir");
   assert.equal(findCodexSessionFile(codexBase, "thread-4"), undefined);
+});
+
+const taskStarted = () => ({ type: "event_msg", payload: { type: "task_started" } });
+const taskComplete = () => ({ type: "event_msg", payload: { type: "task_complete" } });
+const total = (input_tokens, cached_input_tokens, output_tokens) => ({ input_tokens, cached_input_tokens, output_tokens });
+const runLog = (...events) => {
+  const path = join(freshDir("run-log"), "exec.log");
+  writeFileSync(path, events.map((event) => (typeof event === "string" ? event : JSON.stringify(event))).join("\n") + "\n");
+  return path;
+};
+const started = (threadId) => ({ type: "thread.started", thread_id: threadId });
+const completed = (input_tokens, cached_input_tokens, output_tokens) => ({ type: "turn.completed", usage: total(input_tokens, cached_input_tokens, output_tokens) });
+const runUsage = (input_tokens, output_tokens, cache_read_tokens) => [{ model: "", input_tokens, output_tokens, cache_creation_tokens: 0, cache_read_tokens }];
+
+const threeRunRollout = () =>
+  usageLines(
+    taskStarted(),
+    tokenCount({ total_token_usage: total(100, 60, 10), last_token_usage: total(100, 60, 10) }),
+    taskComplete(),
+    taskStarted(),
+    tokenCount(null),
+    tokenCount({ total_token_usage: total(300, 200, 25), last_token_usage: total(200, 140, 15) }),
+    tokenCount({ total_token_usage: total(700, 500, 40), last_token_usage: total(400, 300, 15) }),
+    tokenCount({ total_token_usage: total(700, 500, 40), last_token_usage: total(400, 300, 15) }),
+    taskComplete(),
+    taskStarted(),
+    tokenCount({ total_token_usage: total(1000, 800, 45), last_token_usage: total(300, 300, 5) }),
+    taskComplete(),
+  );
+
+test("readRunTranscript counts only this run of a resumed thread", async () => {
+  const codexBase = freshDir("codex-home");
+  writeFile(join(codexBase, "sessions", "2026", "12", "16"), "rollout-2026-12-16T23-48-12-thread-r.jsonl", threeRunRollout());
+  const logPath = runLog(started("thread-r"), { type: "item.completed", item: { id: "item_0", type: "agent_message", text: "hi" } }, completed(700, 500, 40));
+  assert.deepEqual(await readRunTranscript(logPath, codexBase), { steps: [{ type: "text", text: "hi" }], usage: runUsage(160, 30, 440) });
+});
+
+test("readRunTranscript counts the whole first run of a thread", async () => {
+  const codexBase = freshDir("codex-home");
+  writeFile(join(codexBase, "sessions"), "thread-f.jsonl", threeRunRollout());
+  const logPath = runLog(started("thread-f"), completed(100, 60, 10));
+  assert.deepEqual(await readRunTranscript(logPath, codexBase), { steps: [], usage: runUsage(40, 10, 60) });
+});
+
+test("readRunTranscript finds the last run of a thread", async () => {
+  const codexBase = freshDir("codex-home");
+  writeFile(join(codexBase, "sessions"), "thread-l.jsonl", threeRunRollout());
+  const logPath = runLog(started("thread-l"), completed(1000, 800, 45));
+  assert.deepEqual(await readRunTranscript(logPath, codexBase), { steps: [], usage: runUsage(0, 5, 300) });
+});
+
+test("readRunTranscript has empty usage while the run has not completed", async () => {
+  const codexBase = freshDir("codex-home");
+  writeFile(join(codexBase, "sessions"), "thread-p.jsonl", threeRunRollout());
+  const logPath = runLog(started("thread-p"), { type: "turn.started" });
+  assert.deepEqual(await readRunTranscript(logPath, codexBase), { steps: [], usage: [] });
+});
+
+test("readRunTranscript leaves usage out when it cannot tell this run apart", async () => {
+  const codexBase = freshDir("codex-home");
+  writeFile(join(codexBase, "sessions"), "thread-m.jsonl", threeRunRollout());
+  assert.deepEqual(await readRunTranscript(runLog(started("thread-gone"), completed(100, 60, 10)), codexBase), { steps: [] });
+  assert.deepEqual(await readRunTranscript(runLog(completed(100, 60, 10)), codexBase), { steps: [] });
+  assert.deepEqual(await readRunTranscript(runLog(started("thread-m"), completed(999, 1, 1)), codexBase), { steps: [] });
+  assert.deepEqual(await readRunTranscript(runLog(started("../thread-m"), completed(100, 60, 10)), codexBase), { steps: [] });
 });

@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildTranscript, commandSummary } from "../dist/transcript.js";
+import { commandSummary, scanLog } from "../dist/transcript.js";
 
-const stepsOf = (path) => buildTranscript(path).steps;
+const stepsOf = (path) => scanLog(path).steps;
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = join(here, "fixtures", "transcript", "codex.jsonl");
@@ -146,25 +146,26 @@ test("commandSummary keeps commands without a wrapper and unmatched quotes", () 
   assert.equal(commandSummary(undefined), "");
 });
 
-test("buildTranscript reports a run's usage once its turn completes", () => {
+test("scanLog keeps the thread id and the last completed turn's totals", () => {
   const path = join(scratch, "usage.log");
   writeFileSync(
     path,
     [
       { type: "thread.started", thread_id: "t" },
       { type: "item.completed", item: { id: "item_0", type: "agent_message", text: "done" } },
+      { type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 5, output_tokens: 1 } },
       { type: "turn.completed", usage: { input_tokens: 1000, cached_input_tokens: 700, cache_write_input_tokens: 100, output_tokens: 40 } },
     ]
       .map((event) => JSON.stringify(event))
       .join("\n") + "\n",
   );
-  assert.deepEqual(buildTranscript(path).usage, [
-    { model: "", input_tokens: 200, output_tokens: 40, cache_creation_tokens: 100, cache_read_tokens: 700 },
-  ]);
+  const scan = scanLog(path);
+  assert.equal(scan.threadId, "t");
+  assert.deepEqual(scan.completed, { input: 1000, output: 40, cached: 700, cacheWrite: 100 });
 });
 
-test("buildTranscript has no usage while the turn is still running", () => {
+test("scanLog has no totals while the turn is still running", () => {
   const path = join(scratch, "running.log");
   writeFileSync(path, JSON.stringify({ type: "turn.started" }) + "\n");
-  assert.deepEqual(buildTranscript(path), { steps: [], usage: [] });
+  assert.deepEqual(scanLog(path), { steps: [], threadId: undefined, completed: undefined });
 });
