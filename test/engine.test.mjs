@@ -688,6 +688,7 @@ for (const runtime of runtimes) {
         "a warning on stderr",
         JSON.stringify({ type: "item.completed", item: { id: "item_0", type: "agent_message", text: "hi" } }),
         JSON.stringify({ type: "item.completed", item: { id: "item_1", type: "command_execution", command: "/bin/zsh -lc 'ls'", aggregated_output: "a\n", exit_code: 0, status: "completed" } }),
+        JSON.stringify({ type: "turn.completed", usage: { input_tokens: 197170, cached_input_tokens: 185088, output_tokens: 1839, reasoning_output_tokens: 1064 } }),
       ].join("\n"),
     );
     const res = response(await runPlugin(runtime, baseRequest("transcript", { log_path: logPath }, { config: {} }), { PATH: freshDir("empty-path") }));
@@ -697,13 +698,14 @@ for (const runtime of runtimes) {
           { type: "text", text: "hi" },
           { type: "tool", kind: "command", name: "shell", summary: "ls", output: "a", status: "done" },
         ],
+        usage: [{ model: "", input_tokens: 12082, output_tokens: 1839, cache_creation_tokens: 0, cache_read_tokens: 185088 }],
       },
     });
   });
 
   t("transcript of a log that does not exist has no steps", async () => {
     const res = response(await runPlugin(runtime, baseRequest("transcript", { log_path: join(scratch, "no-such.log") })));
-    assert.deepEqual(res, { result: { steps: [] } });
+    assert.deepEqual(res, { result: { steps: [], usage: [] } });
   });
 
   const rollout = (model, input, output, cached) =>
@@ -718,7 +720,7 @@ for (const runtime of runtimes) {
     const codexHome = freshDir("codex-home");
     const nested = mkdirpSync(join(codexHome, "sessions", "2026", "04", "23"));
     writeFileSync(join(nested, "rollout-2026-04-23T01-02-03-thread-aaa.jsonl"), rollout("gpt-5", 100, 50, 20));
-    writeFileSync(join(codexHome, "sessions", "thread-bbb.jsonl"), rollout("gpt-5-codex", 7, 8, 9));
+    writeFileSync(join(codexHome, "sessions", "thread-bbb.jsonl"), rollout("gpt-5-codex", 16, 8, 9));
     const req = baseRequest("usage", { session_ids: ["sess-a", "sess-b", "sess-lost", "sess-unmapped"] });
     writeMapping(req, "thread-aaa\n", "sess-a");
     writeMapping(req, "thread-bbb", "sess-b");
@@ -727,7 +729,7 @@ for (const runtime of runtimes) {
     assert.deepEqual(res, {
       result: {
         usage: {
-          "sess-a": [{ model: "gpt-5", input_tokens: 100, output_tokens: 50, cache_creation_tokens: 0, cache_read_tokens: 20 }],
+          "sess-a": [{ model: "gpt-5", input_tokens: 80, output_tokens: 50, cache_creation_tokens: 0, cache_read_tokens: 20 }],
           "sess-b": [{ model: "gpt-5-codex", input_tokens: 7, output_tokens: 8, cache_creation_tokens: 0, cache_read_tokens: 9 }],
         },
       },
@@ -737,7 +739,7 @@ for (const runtime of runtimes) {
   t("usage falls back to ~/.codex", async () => {
     const home = freshDir("home");
     const nested = mkdirpSync(join(home, ".codex", "sessions", "2026", "05", "01"));
-    writeFileSync(join(nested, "rollout-x-thread-home.jsonl"), rollout("gpt-5", 1, 2, 3));
+    writeFileSync(join(nested, "rollout-x-thread-home.jsonl"), rollout("gpt-5", 4, 2, 3));
     const req = baseRequest("usage", { session_ids: ["sess-home"] });
     writeMapping(req, "thread-home", "sess-home");
     const res = response(await runPlugin(runtime, req, { HOME: home, USERPROFILE: home, CODEX_HOME: undefined }));
@@ -748,7 +750,7 @@ for (const runtime of runtimes) {
 
   t("usage finds the thread that a run just saved", async () => {
     const codexHome = freshDir("codex-home");
-    writeFileSync(join(mkdirpSync(join(codexHome, "sessions")), `${THREAD}.jsonl`), rollout("gpt-5", 11, 12, 13));
+    writeFileSync(join(mkdirpSync(join(codexHome, "sessions")), `${THREAD}.jsonl`), rollout("gpt-5", 24, 12, 13));
     const state = freshDir("state");
     const params = runParams();
     response(await runPlugin(runtime, baseRequest("run", params, { state_dir: state })));

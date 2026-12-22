@@ -370,7 +370,7 @@ const tokenCount = (info) => ({ type: "event_msg", payload: { type: "token_count
 const counts = (input_tokens, output_tokens, cached_input_tokens) => ({ input_tokens, output_tokens, cached_input_tokens });
 const usage = (model, input_tokens, output_tokens, cache_read_tokens) => ({
   model,
-  input_tokens,
+  input_tokens: Math.max(0, input_tokens - cache_read_tokens),
   output_tokens,
   cache_creation_tokens: 0,
   cache_read_tokens,
@@ -403,6 +403,16 @@ test("usage sums last_token_usage per model across model switches", async () => 
   assert.deepEqual(byModel["gpt-4o"], usage("gpt-4o", 300, 130, 30));
   assert.deepEqual(byModel["o1-mini"], usage("o1-mini", 300, 100, 0));
   assert.equal(result["openbee-sess-1"].length, 2);
+});
+
+test("usage counts cached and cache-write input apart from fresh input", async () => {
+  const result = await collectOne(
+    usageLines(
+      turnContext("gpt-5"),
+      tokenCount({ last_token_usage: { input_tokens: 1000, cached_input_tokens: 700, cache_write_input_tokens: 200, output_tokens: 40 } }),
+    ),
+  );
+  assert.deepEqual(result, [{ model: "gpt-5", input_tokens: 100, output_tokens: 40, cache_creation_tokens: 200, cache_read_tokens: 700 }]);
 });
 
 test("usage takes the delta of total_token_usage when there is no last_token_usage", async () => {

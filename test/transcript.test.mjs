@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 
 import { buildTranscript, commandSummary } from "../dist/transcript.js";
 
+const stepsOf = (path) => buildTranscript(path).steps;
+
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = join(here, "fixtures", "transcript", "codex.jsonl");
 const scratch = mkdtempSync(join(tmpdir(), "engine-codex-transcript-"));
@@ -20,7 +22,7 @@ function logOf(...events) {
 }
 
 test("the fixture log becomes the full step list", () => {
-  assert.deepEqual(buildTranscript(fixture), [
+  assert.deepEqual(stepsOf(fixture), [
     { type: "text", text: "I will look at the project layout first.\n\nThen I will read the notes." },
     { type: "thinking", text: "Listing the directory is the cheapest first step." },
     { type: "tool", kind: "message", name: "send_message", summary: "Looking at the layout now.", output: '{"status":"sent"}', status: "done" },
@@ -50,17 +52,17 @@ test("the fixture log becomes the full step list", () => {
 });
 
 test("a missing log has no steps", () => {
-  assert.deepEqual(buildTranscript(join(scratch, "missing.log")), []);
+  assert.deepEqual(stepsOf(join(scratch, "missing.log")), []);
 });
 
 test("turn.failed without a preceding error reports its message", () => {
   const path = logOf({ type: "turn.started" }, { type: "turn.failed", error: { message: "quota exceeded" } });
-  assert.deepEqual(buildTranscript(path), [{ type: "error", text: "quota exceeded" }]);
+  assert.deepEqual(stepsOf(path), [{ type: "error", text: "quota exceeded" }]);
 });
 
 test("turn.failed with a different message than the last error is reported too", () => {
   const path = logOf({ type: "error", message: "first" }, { type: "turn.failed", error: { message: "second" } });
-  assert.deepEqual(buildTranscript(path), [
+  assert.deepEqual(stepsOf(path), [
     { type: "error", text: "first" },
     { type: "error", text: "second" },
   ]);
@@ -68,27 +70,27 @@ test("turn.failed with a different message than the last error is reported too",
 
 test("error events without a message are skipped", () => {
   const path = logOf({ type: "error" }, { type: "turn.failed", error: {} }, { type: "turn.failed" });
-  assert.deepEqual(buildTranscript(path), []);
+  assert.deepEqual(stepsOf(path), []);
 });
 
 test("item.updated never creates or changes a step", () => {
   const item = { id: "item_0", type: "command_execution", command: "ls", aggregated_output: "x", exit_code: null, status: "in_progress" };
-  assert.deepEqual(buildTranscript(logOf({ type: "item.updated", item })), []);
+  assert.deepEqual(stepsOf(logOf({ type: "item.updated", item })), []);
 });
 
 test("a tool item without an id is ignored", () => {
   const item = { type: "command_execution", command: "ls", aggregated_output: "x", exit_code: 0, status: "completed" };
-  assert.deepEqual(buildTranscript(logOf({ type: "item.completed", item })), []);
+  assert.deepEqual(stepsOf(logOf({ type: "item.completed", item })), []);
 });
 
 test("an mcp tool call without a tool name is ignored", () => {
   const item = { id: "item_0", type: "mcp_tool_call", server: "openbee", arguments: {}, status: "completed" };
-  assert.deepEqual(buildTranscript(logOf({ type: "item.completed", item })), []);
+  assert.deepEqual(stepsOf(logOf({ type: "item.completed", item })), []);
 });
 
 test("unknown item types are skipped", () => {
   const item = { id: "item_0", type: "something_new", text: "x" };
-  assert.deepEqual(buildTranscript(logOf({ type: "item.started", item }, { type: "item.completed", item })), []);
+  assert.deepEqual(stepsOf(logOf({ type: "item.started", item }, { type: "item.completed", item })), []);
 });
 
 test("agent messages without text are skipped", () => {
@@ -98,31 +100,31 @@ test("agent messages without text are skipped", () => {
     { type: "item.started", item: { id: "item_2", type: "agent_message", text: "not completed" } },
     { type: "item.completed", item: { id: "item_3", type: "reasoning", text: "  " } },
   );
-  assert.deepEqual(buildTranscript(path), []);
+  assert.deepEqual(stepsOf(path), []);
 });
 
 test("a started tool that never completes keeps running", () => {
   const item = { id: "item_0", type: "mcp_tool_call", server: "openbee", tool: "execute", arguments: { code: "wait()" }, result: null, error: null, status: "in_progress" };
-  assert.deepEqual(buildTranscript(logOf({ type: "item.started", item })), [
+  assert.deepEqual(stepsOf(logOf({ type: "item.started", item })), [
     { type: "tool", kind: "other", name: "execute", summary: "wait()", status: "running" },
   ]);
 });
 
 test("an mcp tool call uses the first string argument as its summary", () => {
   const item = { id: "item_0", type: "mcp_tool_call", server: "x", tool: "lookup", arguments: { limit: 5, query: "bees", other: "later" }, status: "completed" };
-  assert.deepEqual(buildTranscript(logOf({ type: "item.completed", item })), [
+  assert.deepEqual(stepsOf(logOf({ type: "item.completed", item })), [
     { type: "tool", kind: "other", name: "lookup", summary: "bees", status: "done" },
   ]);
 });
 
 test("an mcp tool call without string arguments has no summary", () => {
   const item = { id: "item_0", type: "mcp_tool_call", server: "x", tool: "ping", arguments: { limit: 5 }, status: "completed" };
-  assert.deepEqual(buildTranscript(logOf({ type: "item.completed", item })), [{ type: "tool", kind: "other", name: "ping", status: "done" }]);
+  assert.deepEqual(stepsOf(logOf({ type: "item.completed", item })), [{ type: "tool", kind: "other", name: "ping", status: "done" }]);
 });
 
 test("an mcp tool call error given as a string is the output", () => {
   const item = { id: "item_0", type: "mcp_tool_call", server: "x", tool: "ping", arguments: {}, result: null, error: "boom", status: "completed" };
-  assert.deepEqual(buildTranscript(logOf({ type: "item.completed", item })), [{ type: "tool", kind: "other", name: "ping", output: "boom", status: "error" }]);
+  assert.deepEqual(stepsOf(logOf({ type: "item.completed", item })), [{ type: "tool", kind: "other", name: "ping", output: "boom", status: "error" }]);
 });
 
 test("commandSummary removes the login shell wrapper and its quotes", () => {
@@ -142,4 +144,27 @@ test("commandSummary keeps commands without a wrapper and unmatched quotes", () 
   assert.equal(commandSummary("/bin/zsh -lc 'a\""), "'a\"");
   assert.equal(commandSummary("/bin/zsh -lc '"), "'");
   assert.equal(commandSummary(undefined), "");
+});
+
+test("buildTranscript reports a run's usage once its turn completes", () => {
+  const path = join(scratch, "usage.log");
+  writeFileSync(
+    path,
+    [
+      { type: "thread.started", thread_id: "t" },
+      { type: "item.completed", item: { id: "item_0", type: "agent_message", text: "done" } },
+      { type: "turn.completed", usage: { input_tokens: 1000, cached_input_tokens: 700, cache_write_input_tokens: 100, output_tokens: 40 } },
+    ]
+      .map((event) => JSON.stringify(event))
+      .join("\n") + "\n",
+  );
+  assert.deepEqual(buildTranscript(path).usage, [
+    { model: "", input_tokens: 200, output_tokens: 40, cache_creation_tokens: 100, cache_read_tokens: 700 },
+  ]);
+});
+
+test("buildTranscript has no usage while the turn is still running", () => {
+  const path = join(scratch, "running.log");
+  writeFileSync(path, JSON.stringify({ type: "turn.started" }) + "\n");
+  assert.deepEqual(buildTranscript(path), { steps: [], usage: [] });
 });

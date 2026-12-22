@@ -7,18 +7,14 @@ import { cliVersion, execCli, findCli, log, spawnCli } from "@theopenbee/engine-
 import type { Engine, EngineRequest, ModelInfo, RunParams, RunResult, TokenUsage } from "@theopenbee/engine-sdk";
 
 import { buildTranscript } from "./transcript.js";
+import { addCounts, emptyCounts, minusCounts, nonNegative, plusCounts, readCounts } from "./usage.js";
+import type { Counts } from "./usage.js";
 
 const MODELS_TIMEOUT_MS = 20_000;
 const MODELS_MAX_BUFFER = 64 * 1024 * 1024;
 
 type JsonObject = Record<string, unknown>;
 type McpParams = NonNullable<RunParams["mcp"]>;
-
-interface Counts {
-  input: number;
-  output: number;
-  cached: number;
-}
 
 interface SessionFile {
   name: string;
@@ -48,10 +44,6 @@ function isFile(path: string): boolean {
   } catch {
     return false;
   }
-}
-
-function numberOrZero(value: unknown): number {
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
 function hex(value: number, digits: number): string {
@@ -252,21 +244,6 @@ export function findCodexSessionFile(codexBase: string, threadId: string): strin
   return new SessionFiles(codexBase).find(threadId);
 }
 
-function readCounts(value: unknown): Counts | undefined {
-  if (!isObject(value)) return undefined;
-  return {
-    input: numberOrZero(value.input_tokens),
-    output: numberOrZero(value.output_tokens),
-    cached: numberOrZero(value.cached_input_tokens),
-  };
-}
-
-function addCounts(target: TokenUsage, counts: Counts): void {
-  target.input_tokens += counts.input;
-  target.output_tokens += counts.output;
-  target.cache_read_tokens += counts.cached;
-}
-
 function stringOrEmpty(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
@@ -307,21 +284,14 @@ async function parseSessionFile(path: string): Promise<TokenUsage[]> {
           usage = { model, input_tokens: 0, output_tokens: 0, cache_creation_tokens: 0, cache_read_tokens: 0 };
           totals.set(model, usage);
         }
-        const prev = previous.get(model) ?? { input: 0, output: 0, cached: 0 };
-        previous.set(model, prev);
+        const prev = previous.get(model) ?? emptyCounts();
         const last = readCounts(info.last_token_usage);
         const total = readCounts(info.total_token_usage);
         if (last) {
           addCounts(usage, last);
-          if (total) {
-            previous.set(model, total);
-          } else {
-            prev.input += last.input;
-            prev.output += last.output;
-            prev.cached += last.cached;
-          }
+          previous.set(model, total ?? plusCounts(prev, last));
         } else if (total) {
-          addCounts(usage, { input: total.input - prev.input, output: total.output - prev.output, cached: total.cached - prev.cached });
+          addCounts(usage, minusCounts(total, prev));
           previous.set(model, total);
         }
       }
@@ -330,7 +300,7 @@ async function parseSessionFile(path: string): Promise<TokenUsage[]> {
     lines.close();
     stream.destroy();
   }
-  return [...totals.values()];
+  return [...totals.values()].map(nonNegative);
 }
 
 export async function collectUsage(store: SessionStore, codexBase: string, sessionIds: string[]): Promise<Record<string, TokenUsage[]>> {
