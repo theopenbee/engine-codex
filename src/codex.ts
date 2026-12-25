@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 import { cliVersion, execCli, findCli, log, spawnCli } from "@theopenbee/engine-sdk";
-import type { Engine, EngineRequest, ModelInfo, RunParams, RunResult, TokenUsage, TranscriptResult } from "@theopenbee/engine-sdk";
+import type { Engine, EngineRequest, ModelInfo, ModelsResult, RunParams, RunResult, TokenUsage, TranscriptResult } from "@theopenbee/engine-sdk";
 
 import { scanLog } from "./transcript.js";
 import { addCounts, emptyCounts, minusCounts, nonNegative, plusCounts, readCounts, sameTotals } from "./usage.js";
@@ -12,6 +12,7 @@ import type { Counts } from "./usage.js";
 
 const MODELS_TIMEOUT_MS = 20_000;
 const MODELS_MAX_BUFFER = 64 * 1024 * 1024;
+const EFFORT_CONFIG = /^\s*model_reasoning_effort\s*=/;
 
 type JsonObject = Record<string, unknown>;
 type McpParams = NonNullable<RunParams["mcp"]>;
@@ -102,6 +103,24 @@ export function modelArgs(model: string | undefined, extraArgs: string[]): strin
     return [];
   }
   return ["--model", model];
+}
+
+function setsEffort(extraArgs: string[]): boolean {
+  return extraArgs.some((arg, i) => {
+    if (arg === "--effort" || arg.startsWith("--effort=")) return true;
+    if (arg === "-c" || arg === "--config") return EFFORT_CONFIG.test(extraArgs[i + 1] ?? "");
+    if (arg.startsWith("--config=")) return EFFORT_CONFIG.test(arg.slice("--config=".length));
+    return arg.startsWith("-c") && EFFORT_CONFIG.test(arg.slice(2).replace(/^=/, ""));
+  });
+}
+
+export function effortArgs(effort: string | undefined, extraArgs: string[]): string[] {
+  if (typeof effort !== "string" || effort === "") return [];
+  if (setsEffort(extraArgs)) {
+    log.warn(`engine args already set an effort, ignoring effort ${JSON.stringify(effort)}`);
+    return [];
+  }
+  return ["--effort", effort];
 }
 
 export function buildArgs(threadId: string, resume: boolean, prompt: string, extraArgs: string[]): string[] {
@@ -386,7 +405,17 @@ export function failureText(code: number | null, signal: NodeJS.Signals | null, 
   return detail === "" ? base : `${base}: ${detail}`;
 }
 
-export function parseModels(output: string): ModelInfo[] {
+function reasoningLevels(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const levels: string[] = [];
+  for (const level of value) {
+    const effort = isObject(level) ? stringOrEmpty(level.effort) : "";
+    if (effort !== "" && !levels.includes(effort)) levels.push(effort);
+  }
+  return levels;
+}
+
+export function parseModels(output: string): ModelsResult {
   let catalog: unknown;
   try {
     catalog = JSON.parse(output);
@@ -395,14 +424,22 @@ export function parseModels(output: string): ModelInfo[] {
   }
   if (!isObject(catalog) || !Array.isArray(catalog.models)) throw new Error("codex debug models returned no model list");
   const models: ModelInfo[] = [];
+  const efforts: string[] = [];
   for (const entry of catalog.models) {
     if (!isObject(entry) || entry.visibility !== "list") continue;
     const id = stringOrEmpty(entry.slug);
     if (id === "") continue;
+    const model: ModelInfo = { id };
     const name = stringOrEmpty(entry.display_name);
-    models.push(name === "" ? { id } : { id, name });
+    if (name !== "") model.name = name;
+    const levels = reasoningLevels(entry.supported_reasoning_levels);
+    if (levels.length > 0) model.efforts = levels;
+    const defaultLevel = stringOrEmpty(entry.default_reasoning_level);
+    if (defaultLevel !== "") model.default_effort = defaultLevel;
+    for (const level of levels) if (!efforts.includes(level)) efforts.push(level);
+    models.push(model);
   }
-  return models;
+  return { models, efforts };
 }
 
 function listModels(command: string): Promise<string> {
@@ -451,6 +488,7 @@ export const engine: Engine = {
     const args = buildArgs(thread.threadId, thread.resume, params.prompt, [
       ...mcpArgs(params.mcp),
       ...modelArgs(params.model, extraArgs),
+      ...effortArgs(params.effort, extraArgs),
       ...extraArgs,
     ]);
 

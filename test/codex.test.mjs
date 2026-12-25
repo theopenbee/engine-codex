@@ -10,6 +10,7 @@ import {
   buildArgs,
   codexBaseDir,
   collectUsage,
+  effortArgs,
   extractResultFromLog,
   failureText,
   findCodexSessionFile,
@@ -24,6 +25,7 @@ import {
 
 const here = dirname(fileURLToPath(import.meta.url));
 const logs = join(here, "fixtures", "logs");
+const modelsFixture = join(here, "fixtures", "models", "debug-models.json");
 const scratch = mkdtempSync(join(tmpdir(), "engine-codex-unit-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -101,6 +103,88 @@ test("modelArgs leaves the model to extra args that already set one", () => {
   assert.deepEqual(modelArgs("gpt-5", ["-m", "gpt-luna"]), []);
 });
 
+test("effortArgs passes an effort as --effort", () => {
+  assert.deepEqual(effortArgs("high", []), ["--effort", "high"]);
+  assert.deepEqual(effortArgs("high", ["-c", "a=1", "--model", "gpt-5"]), ["--effort", "high"]);
+  assert.deepEqual(effortArgs("high", ["-c", "model_reasoning_summary=auto"]), ["--effort", "high"]);
+});
+
+test("effortArgs is empty without an effort", () => {
+  assert.deepEqual(effortArgs(undefined, []), []);
+  assert.deepEqual(effortArgs("", []), []);
+});
+
+test("effortArgs leaves the effort to extra args that already set one", () => {
+  for (const extra of [
+    ["--effort", "low"],
+    ["--effort=low"],
+    ["-c", "model_reasoning_effort=low"],
+    ["-c", 'model_reasoning_effort="low"'],
+    ["--config", "model_reasoning_effort=low"],
+    ["--config=model_reasoning_effort=low"],
+    ["-cmodel_reasoning_effort=low"],
+    ["-c=model_reasoning_effort=low"],
+  ]) {
+    assert.deepEqual(effortArgs("high", extra), [], JSON.stringify(extra));
+  }
+});
+
+test("buildArgs places the model and effort after the fixed flags of a new session", () => {
+  const extra = [...modelArgs("gpt-5", []), ...effortArgs("high", [])];
+  assert.deepEqual(buildArgs("", false, "hi", extra), ["exec", "-", ...FIXED, "--model", "gpt-5", "--effort", "high"]);
+});
+
+test("buildArgs places the model and effort after the prompt of a resume", () => {
+  const extra = [...modelArgs("gpt-5", []), ...effortArgs("high", [])];
+  assert.deepEqual(buildArgs("t1", true, "hi", extra), ["exec", "resume", "t1", ...FIXED, "hi", "--model", "gpt-5", "--effort", "high"]);
+});
+
+test("parseModels reads the reasoning levels of the codex debug models output", () => {
+  assert.deepEqual(parseModels(readFileSync(modelsFixture, "utf8")), {
+    models: [
+      {
+        id: "gpt-6.3-astra",
+        name: "GPT-6.3-Astra",
+        efforts: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+        default_effort: "medium",
+      },
+      {
+        id: "gpt-6.2-astra",
+        name: "GPT-6.2-Astra",
+        efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
+        default_effort: "low",
+      },
+      {
+        id: "gpt-6-luna",
+        name: "GPT-6-Luna",
+        efforts: ["low", "medium", "high", "xhigh", "max"],
+        default_effort: "medium",
+      },
+    ],
+    efforts: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+  });
+});
+
+test("parseModels joins the levels of the listed models in first-seen order", () => {
+  const levels = (...efforts) => efforts.map((effort) => ({ effort, description: effort }));
+  const output = JSON.stringify({
+    models: [
+      { slug: "small", visibility: "list", default_reasoning_level: "low", supported_reasoning_levels: levels("low", "medium") },
+      { slug: "hidden", visibility: "hide", supported_reasoning_levels: levels("minimal", "low") },
+      { slug: "large", visibility: "list", supported_reasoning_levels: [...levels("medium", "high"), { description: "no effort" }, "junk"] },
+      { slug: "plain", visibility: "list" },
+    ],
+  });
+  assert.deepEqual(parseModels(output), {
+    models: [
+      { id: "small", efforts: ["low", "medium"], default_effort: "low" },
+      { id: "large", efforts: ["medium", "high"] },
+      { id: "plain" },
+    ],
+    efforts: ["low", "medium", "high"],
+  });
+});
+
 test("parseModels keeps the listed models in catalog order", () => {
   const output = JSON.stringify({
     models: [
@@ -109,21 +193,24 @@ test("parseModels keeps the listed models in catalog order", () => {
       { slug: "a-model", display_name: "A Model", visibility: "list" },
     ],
   });
-  assert.deepEqual(parseModels(output), [
-    { id: "b-model", name: "B Model" },
-    { id: "a-model", name: "A Model" },
-  ]);
+  assert.deepEqual(parseModels(output), {
+    models: [
+      { id: "b-model", name: "B Model" },
+      { id: "a-model", name: "A Model" },
+    ],
+    efforts: [],
+  });
 });
 
 test("parseModels leaves out the name when there is none and skips entries without a slug", () => {
   const output = JSON.stringify({
     models: [{ slug: "plain", visibility: "list" }, { display_name: "No Slug", visibility: "list" }, "junk", { slug: "no-visibility" }],
   });
-  assert.deepEqual(parseModels(output), [{ id: "plain" }]);
+  assert.deepEqual(parseModels(output), { models: [{ id: "plain" }], efforts: [] });
 });
 
 test("parseModels accepts an empty catalog", () => {
-  assert.deepEqual(parseModels('{"models":[]}'), []);
+  assert.deepEqual(parseModels('{"models":[]}'), { models: [], efforts: [] });
 });
 
 test("parseModels rejects output that is not a model catalog", () => {

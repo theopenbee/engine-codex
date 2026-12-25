@@ -10,6 +10,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = dirname(here);
 const entry = join(root, "dist", "index.js");
 const scratch = mkdtempSync(join(tmpdir(), "engine-codex-e2e-"));
+const modelsFixture = join(here, "fixtures", "models", "debug-models.json");
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
 function findBun() {
@@ -58,6 +59,10 @@ if (args[0] === "debug" && args[1] === "models") {
   }
   if (modelsMode === "garbage") {
     fs.writeSync(1, "not json");
+    process.exit(0);
+  }
+  if (modelsMode === "fixture") {
+    fs.writeSync(1, fs.readFileSync(${JSON.stringify(modelsFixture)}, "utf8"));
     process.exit(0);
   }
   fs.writeSync(1, JSON.stringify({ models: ${JSON.stringify(CATALOG)} }) + "\\n");
@@ -515,6 +520,46 @@ for (const runtime of runtimes) {
     ]);
   });
 
+  t("run puts the effort after the model of a new session", async () => {
+    const record = join(freshDir("rec"), "calls.jsonl");
+    const req = baseRequest("run", runParams({ model: "gpt-luna", effort: "high", extra_args: ["-c", "a=1"], mcp: MCP }));
+    const raw = await runPlugin(runtime, req, { FAKE_CODEX_RECORD: record });
+    response(raw);
+    assert.deepEqual(recordedCall(record).argv, [
+      "exec",
+      "-",
+      ...FIXED_ARGS,
+      ...MCP_ARGS,
+      "--model",
+      "gpt-luna",
+      "--effort",
+      "high",
+      "-c",
+      "a=1",
+    ]);
+    assert.doesNotMatch(raw.stderr, /already set an effort/);
+  });
+
+  t("run puts the effort after the prompt of a resumed session", async () => {
+    const record = join(freshDir("rec"), "calls.jsonl");
+    const req = baseRequest("run", runParams({ resume: true, prompt: "follow up", effort: "xhigh" }));
+    writeMapping(req, "mapped-thread-6");
+    response(await runPlugin(runtime, req, { FAKE_CODEX_RECORD: record }));
+    assert.deepEqual(recordedCall(record).argv, ["exec", "resume", "mapped-thread-6", ...FIXED_ARGS, "follow up", "--effort", "xhigh"]);
+  });
+
+  t("run lets extra args that already set an effort win and warns", async () => {
+    for (const extra of [["--effort", "low"], ["--effort=low"], ["-c", "model_reasoning_effort=low"], ["--config=model_reasoning_effort=low"]]) {
+      const record = join(freshDir("rec"), "calls.jsonl");
+      const req = baseRequest("run", runParams({ effort: "high", extra_args: extra }));
+      const raw = await runPlugin(runtime, req, { FAKE_CODEX_RECORD: record });
+      response(raw);
+      assert.deepEqual(recordedCall(record).argv, ["exec", "-", ...FIXED_ARGS, ...extra]);
+      assert.match(raw.stderr, /\[warn\] engine args already set an effort, ignoring effort "high"/);
+      assert.equal(raw.stderr.match(/already set an effort/g).length, 1);
+    }
+  });
+
   t("run lets extra args that already set a model win and warns", async () => {
     for (const extra of [["--model", "gpt-sol"], ["--model=gpt-sol"], ["-m", "gpt-sol"]]) {
       const record = join(freshDir("rec"), "calls.jsonl");
@@ -655,9 +700,23 @@ for (const runtime of runtimes) {
           { id: "gpt-sol", name: "GPT-Sol" },
           { id: "gpt-luna", name: "GPT-Luna" },
         ],
+        efforts: [],
       },
     });
     assert.deepEqual(recordedCall(record).argv, ["debug", "models"]);
+  });
+
+  t("models reports each model's reasoning levels and their union", async () => {
+    const res = response(await runPlugin(runtime, baseRequest("models", {}), { FAKE_CODEX_MODELS_MODE: "fixture" }));
+    assert.deepEqual(
+      res.result.models.map((model) => [model.id, model.efforts, model.default_effort]),
+      [
+        ["gpt-6.3-astra", ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"], "medium"],
+        ["gpt-6.2-astra", ["low", "medium", "high", "xhigh", "max", "ultra"], "low"],
+        ["gpt-6-luna", ["low", "medium", "high", "xhigh", "max"], "medium"],
+      ],
+    );
+    assert.deepEqual(res.result.efforts, ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
   });
 
   t("models uses codex from PATH when no path is configured", async () => {
